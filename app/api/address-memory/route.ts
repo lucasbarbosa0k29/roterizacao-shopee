@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { prisma } from "@/app/lib/prisma";
 import { authOptions } from "@/app/lib/auth";
+import { isNationalMemoryWriteEnabled } from "@/app/lib/national-memory-settings";
 import {
   incrementDailyMetric,
   METRIC_MEMORY_CREATE_OK,
@@ -89,6 +90,7 @@ export async function POST(req: Request) {
       lat?: unknown;
       lng?: unknown;
       jobId?: unknown;
+      nationalMemoryConfirmation?: unknown;
     };
     payload = body;
     const address = typeof body.address === "string" ? body.address.trim() : "";
@@ -111,6 +113,42 @@ export async function POST(req: Request) {
 
     if (!isValidLatLng(lat, lng)) {
       return NextResponse.json({ error: "Coordenadas inválidas." }, { status: 400 });
+    }
+
+    // A national confirmation never falls through to a legacy key, including
+    // history reopened after the write flag has been disabled.
+    if ("nationalMemoryConfirmation" in body) {
+      if (!isNationalMemoryWriteEnabled()) return NextResponse.json({ ok: true, mode: "disabled" });
+
+      const { getNationalMemoryTerritoryCheck, saveNationalManualMemory, verifiedNationalMemoryConfirmation } =
+        await import("@/app/lib/national-memory-confirmation");
+      const { validNationalMemoryCoordinates } = await import("@/app/lib/national-memory-pilot");
+      const key = verifiedNationalMemoryConfirmation(body.nationalMemoryConfirmation, { jobId, userId }, address, city);
+      if (!key) return NextResponse.json({ error: "Invalid confirmation reference" }, { status: 403 });
+      if (!validNationalMemoryCoordinates({ lat, lng })) {
+        return NextResponse.json({ error: "Invalid coordinates" }, { status: 400 });
+      }
+
+      try {
+        const job = await prisma.importJob.findFirst({
+          where: { id: jobId, userId, status: "DONE" },
+          select: { id: true },
+        });
+        if (!job) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+        if (process.env.NODE_ENV === "production") {
+          const checkTerritory = await getNationalMemoryTerritoryCheck();
+          if (!checkTerritory(key, { lat, lng })) {
+            return NextResponse.json({ ok: true, mode: "territory_unverified" });
+          }
+        }
+
+        if (!isNationalMemoryWriteEnabled()) return NextResponse.json({ ok: true, mode: "disabled" });
+        const mode = await saveNationalManualMemory(prisma.addressMemory, { key, lat, lng, createdBy });
+        return NextResponse.json({ ok: true, mode });
+      } catch {
+        console.warn("[national-memory] Could not save manual confirmation");
+        return NextResponse.json({ ok: true, mode: "unavailable" });
+      }
     }
 
     if (!isAdmin) {

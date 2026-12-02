@@ -1,0 +1,18 @@
+{
+    "version":  1,
+    "cohort":  "Etapa 1B.1",
+    "affectedRows":  41,
+    "keys":  [
+                 "AM:v1:BR:5208707:21d181ac6b3d3c157864f30515991d734bf85fecf007befdb136dc1eee616368",
+                 "AM:v1:BR:5208707:3c5ba3c0d1748105c519f33f18aae7a164d4e6c2998f6905693062fb1df07664",
+                 "AM:v1:BR:5208707:43f996a20ab755409ad4f71625ab67f894aa5f93d809d6c452107d5547125538",
+                 "AM:v1:BR:5208707:4b8619bac73a0ad3b07749de89d99fb89c5110e764a1594d5e67cfac27e60f1a",
+                 "AM:v1:BR:5208707:5ef26afb1662090d62ff851dcd3094bb1087b569c0ebb14d4c543cdbfbb08965",
+                 "AM:v1:BR:5208707:7c1d45fa8ba30092245f148be6703a5fc9d50a5b286a27eb23163c51addeca1c",
+                 "AM:v1:BR:5208707:94e18dc238bec051a83aa94d2acf1e1e515735b79a86361177326d9449c6f0e4",
+                 "AM:v1:BR:5208707:a057ae236490d68aff5f72acf36b41b154380e0c8f8760ad7b3af29757ac1078",
+                 "AM:v1:BR:5208707:b26e9ca2f9ea3bf34677d0e2055916a58e4f22d2115bb8e971caae893258db1c",
+                 "AM:v1:BR:5208707:be66b4b922f2aa724f27952b0de334ced35af09a2825c6ca4c133352a4d870e2",
+                 "AM:v1:BR:5208707:d0c0ba6be33942191a3ee347f6901e9af7cdfd83dcd88a020d1d4b04911e6768"
+             ]
+}

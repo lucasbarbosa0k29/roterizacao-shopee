@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
@@ -85,6 +85,7 @@ type RowItem = {
   lng?: number | null;
 
   // vindo do /api/process
+  nationalMemoryConfirmation?: { key: string; index: number; signature: string };
   notesAuto?: string; // ✅ complemento limpo
   quadraAuto?: string;
   loteAuto?: string;
@@ -3309,6 +3310,7 @@ function clearReview(groupId: string) {
 
   async function applyConfirmedCoordToIdxs(args: {
     idxsToApply: number[];
+    nationalConfirmationIdx: number;
     coord: { lat: number; lng: number };
     afterConfirm?: () => void;
     manualEditPatch?: Partial<ManualEdit>;
@@ -3352,9 +3354,11 @@ function clearReview(groupId: string) {
     args.afterConfirm?.();
 
     try {
+      const selectedReference = rows[args.nationalConfirmationIdx]?.nationalMemoryConfirmation;
       const snapshot = args.idxsToApply
+        .filter((idx) => selectedReference ? idx === args.nationalConfirmationIdx : !rows[idx]?.nationalMemoryConfirmation)
         .map((idx) => rows[idx])
-        .filter(Boolean) as Array<{ original?: string; city?: string }>;
+        .filter(Boolean);
 
       const seen = new Set<string>();
 
@@ -3370,8 +3374,8 @@ function clearReview(groupId: string) {
           .trim();
       }
 
-      function save(address: string, city: string) {
-        const key = `${address}||${city}`.toUpperCase();
+      function save(address: string, city: string, reference?: RowItem["nationalMemoryConfirmation"]) {
+        const key = reference?.key ?? `${address}||${city}`.toUpperCase();
         if (seen.has(key)) return;
         seen.add(key);
 
@@ -3387,6 +3391,7 @@ function clearReview(groupId: string) {
             lng: args.coord.lng,
             jobId: historyId || jobId || undefined,
             createdBy: null,
+            ...(reference ? { nationalMemoryConfirmation: reference } : {}),
           }),
         })
           .then(async (response) => {
@@ -3427,8 +3432,9 @@ function clearReview(groupId: string) {
         const city = String(r.city || "").trim();
         if (!full) continue;
 
-        const primaryTask = save(full, city);
+        const primaryTask = save(full, city, r.nationalMemoryConfirmation);
         tasks.push(primaryTask);
+        if (r.nationalMemoryConfirmation) continue;
 
         const base = makeBaseAddress(full);
         if (base && base.length >= 6 && base.toUpperCase() !== full.toUpperCase()) {
@@ -3458,6 +3464,7 @@ function clearReview(groupId: string) {
 
     await applyConfirmedCoordToIdxs({
       idxsToApply,
+      nationalConfirmationIdx: args.baseIdx,
       coord: args.coord,
       afterConfirm: args.afterConfirm,
       manualEditPatch: args.manualEditPatch,
@@ -3574,6 +3581,7 @@ function clearReview(groupId: string) {
 
     void applyConfirmedCoordToIdxs({
       idxsToApply: [overviewMoveDraft.baseIdx],
+      nationalConfirmationIdx: overviewMoveDraft.baseIdx,
       coord: overviewMoveDraft.coord,
       afterConfirm: () => {
         setOverviewMoveDraft(null);

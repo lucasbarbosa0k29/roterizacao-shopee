@@ -4,6 +4,7 @@ import path from "node:path";
 import { gunzipSync } from "node:zlib";
 
 export function checkShopeeGpsAssets(root = process.cwd()) {
+  checkNationalShopeeGpsAssets(root);
   for (const relative of [
     "data/localfirst/aparecida/bairros.json",
     "data/localfirst/aparecida/logradouros.json",
@@ -60,5 +61,28 @@ export function checkShopeeGpsAssets(root = process.cwd()) {
       const detail = error instanceof Error ? error.message : String(error);
       throw new Error(`[SHOPEE_GPS_ASSETS] ${city}: ${detail}. Inclua os índices ou execute python scripts/build-shopee-gps-territory.py com as bases locais.`);
     }
+  }
+}
+
+
+function checkNationalShopeeGpsAssets(root: string) {
+  const dir = path.join(root, "data", "localfirst", "shopee-gps-municipalities");
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, "municipalities.json"), "utf8"));
+    const catalog = JSON.parse(fs.readFileSync(path.join(root, "experiments", "national-address-memory", "municipalities.json"), "utf8"));
+    const codes = catalog.municipalities.map(([code]: [string]) => code);
+    const blocks = Object.values(manifest.municipalities) as number[][];
+    if (manifest.version !== 1 || manifest.scale !== 100_000 || blocks.length !== codes.length ||
+        !codes.every((code: string) => Object.hasOwn(manifest.municipalities, code))) {
+      throw new Error("malha incompatível com o catálogo IBGE");
+    }
+    let total = 0;
+    for (const [offset, size] of blocks.sort((a, b) => a[0] - b[0])) {
+      if (offset !== total || !Number.isSafeInteger(size) || size < 1) throw new Error("índice municipal inválido");
+      total += size;
+    }
+    if (total !== fs.statSync(path.join(dir, "municipalities.pack")).size) throw new Error("tamanho da malha inválido");
+  } catch (error) {
+    throw new Error("[SHOPEE_GPS_ASSETS] Malha municipal: " + (error instanceof Error ? error.message : String(error)));
   }
 }

@@ -1,4 +1,5 @@
 import { prisma } from "@/app/lib/prisma";
+import { NATIONAL_MEMORY_PREFIX } from "@/app/lib/national-memory-settings";
 
 type ApproxMemoryCandidate = {
   key: string;
@@ -650,6 +651,7 @@ export async function tryApproximateMemoryMatch(params: {
 
   const candidates = await prisma.addressMemory.findMany({
     where: {
+      NOT: { key: { startsWith: NATIONAL_MEMORY_PREFIX } },
       AND: [
         {
           label: {
@@ -737,6 +739,7 @@ export async function tryApproximateMemoryTextHint(params: {
 
   const candidates = await prisma.addressMemory.findMany({
     where: {
+      NOT: { key: { startsWith: NATIONAL_MEMORY_PREFIX } },
       AND: [
         {
           label: {

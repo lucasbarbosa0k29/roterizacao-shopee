@@ -4,31 +4,78 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
+const recordMock = (provider) => globalThis[Symbol.for('rotta.offline.mock')]?.(provider);
 
-function createOfflineProcess({ root = process.cwd(), overlay = null } = {}) {
+function createOfflineProcess({ root = process.cwd(), overlay = null, sourceOverrides = {} } = {}) {
   const ts = require(path.join(root, 'node_modules/typescript'));
   const cache = new Map();
   let fixture = {};
   let calls = [];
+  let memoryCalls = [];
   const noop = async () => {};
   const prisma = {
     user: { findUnique: async () => ({ id: 'offline', role: 'ADMIN' }) },
-    importJob: { create: async () => ({ id: 'offline' }) },
+    importJob: {
+      create: async (args) => fixture.jobs?.create(args) ?? { id: 'offline' },
+      findUnique: async (args) => fixture.jobs?.findUnique(args) ?? null,
+      findFirst: async (args) => fixture.jobs?.findFirst(args) ?? null,
+      updateMany: async (args) => fixture.jobs?.updateMany(args) ?? { count: 0 },
+      update: async (args) => fixture.jobs?.update(args),
+    },
     addressMemory: {
-    findUnique: async () => fixture.memory || null,
-    findMany: async () => [],
-    update: async () => ({}),
-    upsert: async () => { throw new Error('Unexpected memory write'); },
-  }};
+      findUnique: async (args) => {
+        memoryCalls.push({ operation: 'findUnique', args });
+        return fixture.memory || null;
+      },
+      findMany: async (args) => {
+        memoryCalls.push({ operation: 'findMany', args });
+        return fixture.findMemoryMany ? fixture.findMemoryMany(args) : [];
+      },
+      update: async (args) => {
+        memoryCalls.push({ operation: 'update', args });
+        return {};
+      },
+      create: async (args) => {
+        memoryCalls.push({ operation: 'create', args });
+        return fixture.createMemory?.(args) ?? {};
+      },
+      createMany: async (args) => {
+        memoryCalls.push({ operation: 'createMany', args });
+        if (!fixture.createManyMemory) throw new Error('Unexpected national memory write');
+        return fixture.createManyMemory(args);
+      },
+      updateMany: async (args) => {
+        memoryCalls.push({ operation: 'updateMany', args });
+        if (!fixture.updateManyMemory) throw new Error('Unexpected national memory update');
+        return fixture.updateManyMemory(args);
+      },
+      upsert: async (args) => {
+        memoryCalls.push({ operation: 'upsert', args });
+        throw new Error('Unexpected memory write');
+      },
+    },
+  };
+  for (const model of Object.values(prisma)) {
+    for (const [method, execute] of Object.entries(model)) {
+      model[method] = (...args) => {
+        recordMock('Prisma');
+        return execute(...args);
+      };
+    }
+  }
+  prisma.$transaction = async (operations) => {
+    recordMock('Prisma');
+    return Promise.all(operations);
+  };
   const mocks = {
     '@/app/lib/prisma': { prisma },
     '@/app/lib/admin-observability': { incrementDailyMetric: noop, incrementHereMetric: noop },
-    '@/app/lib/job-storage': {},
+    '@/app/lib/job-storage': { saveJobResult: async () => null },
     '@/app/lib/auth': {},
-    '@/app/lib/access-control': { getUserAccessSnapshot: async () => ({ canStartRoute: true }) },
+    '@/app/lib/access-control': { getUserAccessSnapshot: async () => ({ canStartRoute: true }), consumeRouteAllowance: noop },
     '@/app/lib/import-job-cleanup': { cleanupOldImportJobsIfNeeded: noop },
     '@prisma/client': {},
-    'next-auth': { getServerSession: async () => ({ user: { id: 'offline' } }) },
+    'next-auth': { getServerSession: async () => fixture.session === undefined ? { user: { id: 'offline', role: 'ADMIN' } } : fixture.session },
     'next/server': { NextResponse: Response },
   };
   function sourceFile(relative) {
@@ -45,7 +92,7 @@ function createOfflineProcess({ root = process.cwd(), overlay = null } = {}) {
   function readModule(relative) {
     if (cache.has(relative)) return cache.get(relative).exports;
     const file = path.join(root, relative);
-    let src = fs.readFileSync(sourceFile(relative), 'utf8');
+    let src = sourceOverrides[relative] ?? fs.readFileSync(sourceFile(relative), 'utf8');
     if (relative === 'app/api/process/route.ts') {
       src += '\nmodule.exports.audit = { processOne, createHereJobMetrics, normalizeQLValue, mergeAparecidaLotValue, pickAparecidaPartialStreetCandidate, scoreAparecidaRerankCandidate, buildMemoryKeyCandidates };';
     }
@@ -90,17 +137,23 @@ function createOfflineProcess({ root = process.cwd(), overlay = null } = {}) {
   process.env.GEMINI_API_KEY = 'offline-fixture';
   process.env.HERE_API_KEY = 'offline-fixture';
   delete process.env.GEMINI_MODEL;
-  const api = readModule('app/api/process/route.ts').audit;
+  const route = readModule('app/api/process/route.ts');
+  const api = route.audit;
   const lots = readModule('app/lib/aparecida-local-lots.ts');
   const offlineFetch = async (url, options) => {
     const u = new URL(url);
     if (u.hostname === 'audit.invalid' && u.pathname === '/api/aparecida/lot') {
+      recordMock('Aparecida: consulta cadastral local');
       return Response.json(lots.lookupAparecidaLotByCoordinates(Number(u.searchParams.get('lat')), Number(u.searchParams.get('lng'))));
     }
     const endpoint = u.hostname === 'generativelanguage.googleapis.com' ? 'gemini'
       : u.hostname === 'geocode.search.hereapi.com' ? 'geocode'
       : u.hostname === 'discover.search.hereapi.com' ? 'discover' : null;
-    if (!endpoint) throw new Error('External request blocked: ' + u.hostname);
+    if (!endpoint) {
+      globalThis[Symbol.for('rotta.offline.block')]?.('unmocked_fetch');
+      throw new Error('External request blocked');
+    }
+    recordMock(endpoint === 'gemini' ? 'Gemini' : 'HERE:' + endpoint);
     const q = u.searchParams.get('q') || '';
     calls.push({ endpoint, q });
     if (endpoint === 'gemini') return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(fixture.gemini || {}) }] } }] });
@@ -108,8 +161,29 @@ function createOfflineProcess({ root = process.cwd(), overlay = null } = {}) {
     const items = (fixture.here || []).filter(x => x.endpoint === endpoint && queryKey(x.query) === queryKey(q)).map(x => x.item);
     return Response.json({ items });
   };
+  async function runRoute(relative, request, nextFixture) {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = offlineFetch;
+    fixture = nextFixture;
+    calls = [];
+    memoryCalls = [];
+    try {
+      const response = await readModule(relative).POST(request);
+      return { status: response.status, body: await response.json(), calls: [...calls], memoryCalls: [...memoryCalls] };
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
   return {
-    api, lots, readModule,
+    api, lots, readModule, runRoute,
+    post(rows, nextFixture = {}) {
+      return runRoute('app/api/process/route.ts', new Request('https://audit.invalid/api/process', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ rows }),
+      }), nextFixture);
+    },
     async runBatch(rows, concurrency, onRow) {
       globalThis.fetch = offlineFetch;
       fixture = {};

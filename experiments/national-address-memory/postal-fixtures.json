@@ -1,0 +1,12 @@
+[
+  {"cep":"75380001","code":"5221403","name":"Trindade","uf":"GO","source":"https://viacep.com.br/ws/75380001/json/"},
+  {"cep":"75380010","code":"5221403","name":"Trindade","uf":"GO","source":"https://viacep.com.br/ws/75380010/json/"},
+  {"cep":"75381000","code":"5221403","name":"Trindade","uf":"GO","source":"https://viacep.com.br/ws/75381000/json/"},
+  {"cep":"56250000","code":"2615607","name":"Trindade","uf":"PE","source":"https://viacep.com.br/ws/56250000/json/"},
+  {"cep":"75340001","code":"5209705","name":"Hidrolândia","uf":"GO","source":"https://viacep.com.br/ws/75340001/json/"},
+  {"cep":"75341000","code":"5209705","name":"Hidrolândia","uf":"GO","source":"https://viacep.com.br/ws/75341000/json/"},
+  {"cep":"62270000","code":"2305209","name":"Hidrolândia","uf":"CE","source":"https://viacep.com.br/ws/62270000/json/"},
+  {"cep":"01001000","code":"3550308","name":"São Paulo","uf":"SP","source":"https://viacep.com.br/ws/01001000/json/"},
+  {"cep":"74003010","code":"5208707","name":"Goiânia","uf":"GO","source":"https://viacep.com.br/ws/74003010/json/"},
+  {"cep":"74905010","code":"5201405","name":"Aparecida de Goiânia","uf":"GO","source":"https://viacep.com.br/ws/74905010/json/"}
+]

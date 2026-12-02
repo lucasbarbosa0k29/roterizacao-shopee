@@ -1,5 +1,7 @@
 // app/api/import/route.ts
 import { MAX_IMPORT_FILE_BYTES, MAX_ROUTE_STOPS, readImportRows, SpreadsheetImportError } from "@/app/lib/spreadsheet-import";
+import { isNationalMemoryReadEnabled, isNationalMemoryShadowEnabled, isNationalMemoryWriteEnabled, readNationalMemoryUf } from "@/app/lib/national-memory-settings";
+import { isNationalShopeeGpsEnabled, isShopeeGpsCity } from "@/app/lib/shopee-gps-scope";
 import { readShopeeSheetCoordinates } from "@/app/lib/shopee-sheet-coordinates";
 import { createHash } from "crypto";
 import { NextResponse } from "next/server";
@@ -302,6 +304,9 @@ export async function POST(req: Request) {
     }
 
     const rawRows = readImportRows(buffer, extension);
+    const collectNationalMemoryEvidence = isNationalMemoryShadowEnabled();
+    const collectNationalShopeeGpsUf = isNationalShopeeGpsEnabled();
+    const prepareNationalMemory = isNationalMemoryReadEnabled() || isNationalMemoryWriteEnabled();
 
     const isDeliveryListCsv = extension === ".csv" && hasDeliveryListCsvHeaders(rawRows);
 
@@ -355,6 +360,7 @@ export async function POST(req: Request) {
           ]);
 
           const original = String(addressCell ?? "");
+          const shopeeGpsUf = collectNationalShopeeGpsUf ? readNationalMemoryUf(row) : undefined;
 
           return {
             sequence,
@@ -363,6 +369,15 @@ export async function POST(req: Request) {
             cep,
             original,
             ...readShopeeSheetCoordinates(row),
+            ...(shopeeGpsUf !== undefined && !(shopeeGpsUf === "GO" && isShopeeGpsCity(city)) ? { shopeeGpsUf } : {}),
+            ...(collectNationalMemoryEvidence ? {
+              nationalMemoryEvidence: {
+                city: cityRaw,
+                uf: readNationalMemoryUf(row),
+                cep: cepRaw,
+                complement: pickFirst(row, ["Complemento", "COMPLEMENTO", "complemento", "Complement", "complement"]),
+              },
+            } : {}),
           };
         });
 
@@ -381,7 +396,25 @@ export async function POST(req: Request) {
       select: { id: true },
     });
 
-    return NextResponse.json({ jobId: job.id, total: rows.length, rows });
+    const { attestNationalMemoryImport } = prepareNationalMemory
+      ? await import("@/app/lib/national-memory-confirmation")
+      : { attestNationalMemoryImport: null };
+    const outputRows = attestNationalMemoryImport ? rows.map((row, index) => {
+      const raw = rawRows[index];
+      const cep = isDeliveryListCsv ? row.cep : pickFirst(raw, [
+        "Zipcode/Postal code", "ZIPCODE/POSTAL CODE", "CEP", "cep", "Postal code", "POSTAL CODE",
+      ]);
+      return attestNationalMemoryImport(row, {
+        city: pickFirst(raw, ["City", "CITY", "Cidade", "CIDADE", "city"]),
+        uf: readNationalMemoryUf(raw),
+        cep: typeof cep === "number" && cep < 1_000_000 ? String(cep) : cep,
+        address: row.original,
+        neighborhood: isDeliveryListCsv ? pickFirst(raw, ["Bairro", "BAIRRO", "bairro"]) : row.bairro,
+        complement: pickFirst(raw, ["Complemento", "COMPLEMENTO", "complemento", "Complement", "complement"]),
+      }, { jobId: job.id, userId }, index);
+    }) : rows;
+
+    return NextResponse.json({ jobId: job.id, total: rows.length, rows: outputRows });
   } catch (err: unknown) {
     if (err instanceof SpreadsheetImportError) {
       return NextResponse.json({ error: err.message }, { status: 400 });

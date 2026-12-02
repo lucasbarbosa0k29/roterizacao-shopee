@@ -1,5 +1,5 @@
 import { buildAutoStopGroups } from "@/app/lib/auto-stop-groups";
-import { isShopeeGpsCity } from "@/app/lib/shopee-gps-scope";
+import { isNationalShopeeGpsEnabled, isShopeeGpsCity } from "@/app/lib/shopee-gps-scope";
 import { assessShopeeSheetGps, readShopeeAddressParcel, recoverShopeeSheetGps } from "@/app/lib/shopee-sheet-gps";
 import { selectAparecidaStreetCoordinate } from "@/app/lib/aparecida-here-reuse";
 ﻿// app/api/process/route.ts
@@ -40,6 +40,7 @@ import {
 } from "@/app/lib/admin-observability";
 import { saveJobResult } from "@/app/lib/job-storage";
 import { prisma } from "@/app/lib/prisma";
+import { isNationalMemoryReadEnabled, isNationalMemoryShadowEnabled, isNationalMemoryWriteEnabled } from "@/app/lib/national-memory-settings";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/app/lib/auth";
 import { AccessControlError, consumeRouteAllowance } from "@/app/lib/access-control";
@@ -4074,7 +4075,19 @@ async function processOne(
     assessShopeeSheetGps({ ...gpsAddress, street: originalStreetForGps, ...automaticMemory }).position?.quality === "STREET_STRONG"
     ? automaticMemory : null;
   const hasSheetCoordinate = row.latFromSheet != null || row.lngFromSheet != null;
-  const shopeeGpsAssessment = shopeeGpsScope && !memoryHit && hasSheetCoordinate
+  // A bare legacy city stays on the existing path. An explicit UF can place
+  // an identically named municipality outside Goiás.
+  let nationalMunicipality: ReturnType<typeof import("@/app/lib/shopee-gps-national-territory").resolveNationalShopeeGpsMunicipality> = null;
+  let nationalShopeeGps: ReturnType<typeof assessShopeeSheetGps>["position"];
+  if (!memoryHit && hasSheetCoordinate && isNationalShopeeGpsEnabled() && (!shopeeGpsScope || row.shopeeGpsUf != null)) {
+    const { resolveNationalShopeeGpsMunicipality, assessNationalShopeeGps } = await import("@/app/lib/shopee-gps-national-territory");
+    nationalMunicipality = resolveNationalShopeeGpsMunicipality(cityIn, row.shopeeGpsUf);
+    if (nationalMunicipality) {
+      nationalShopeeGps = assessNationalShopeeGps(nationalMunicipality.code, row.latFromSheet, row.lngFromSheet).position;
+    }
+  }
+  const useLegacySheetGps = shopeeGpsScope && !nationalMunicipality;
+  const shopeeGpsAssessment = useLegacySheetGps && !memoryHit && hasSheetCoordinate
     ? assessShopeeSheetGps({
         ...gpsAddress,
         lat: row.latFromSheet,
@@ -4082,7 +4095,7 @@ async function processOne(
         street: originalStreetForGps,
       })
     : null;
-  const shopeeGps = shopeeGpsAssessment?.position ?? null;
+  const shopeeGps = nationalShopeeGps ?? shopeeGpsAssessment?.position ?? null;
   const goianiaLocalFirstShadowEnabled = process.env.ROTTA_GOIANIA_LOCAL_FIRST_SHADOW === "1";
   const goianiaLocalFirstBypassEnabled = process.env.ROTTA_GOIANIA_LOCAL_FIRST_BYPASS === "1";
   const goianiaRankingV2FinalEnabled = true;
@@ -4763,7 +4776,8 @@ async function processOne(
   // Let the local stages decide before involving HERE. Trindade's
   // cadastral resolver also runs on this path with no provider coordinates.
   // A rejected cadastral candidate is not a veto on independent sheet evidence.
-  const shopeeGpsWinner = !localFirstBypassHere || localLotValidationBlocked ? shopeeGps : null;
+  // The local cadastral layers cover only the four Goiás municipalities.
+  const shopeeGpsWinner = !localFirstBypassHere || localLotValidationBlocked || nationalShopeeGps ? shopeeGps : null;
   const shopeeGpsCanSkipHere = !!shopeeGpsWinner && !validatedAutomaticMemory;
   if ((shopeeGps || validatedAutomaticMemory) &&
       (shopeeGpsCanSkipHere || localLotUsedAsFinal || hidrolandiaLocalFirstUsedAsFinal ||
@@ -7206,9 +7220,9 @@ if (shouldAutoSaveAddressMemory) {
 
   const trindadeTrustedLocalFirst = trindadeLocalFirstUsedAsFinal && !trindadeLocalFirstInspectApplied &&
     trindadeShadowAudit?.matchedLayer !== "logradouros";
-  const trustedLocal = trindadeTrustedLocalFirst || trindadeLocalFirstValidated || hidrolandiaLocalFirstValidated ||
+  const trustedLocal = !nationalShopeeGps && (trindadeTrustedLocalFirst || trindadeLocalFirstValidated || hidrolandiaLocalFirstValidated ||
     localFirstGoianiaUsedAsFinal || (goianiaJardimCerradoRegionalUsedAsFinal && !goianiaJardimCerradoRegionalAnchorOnly) ||
-    (localLotUsedAsFinal && localLotCanFinalizeLocalFirst && localLotStrongMatch && !conflictQL && status === "OK");
+    (localLotUsedAsFinal && localLotCanFinalizeLocalFirst && localLotStrongMatch && !conflictQL && status === "OK"));
   const trustedHere = lat != null && lng != null && status === "OK" &&
     (strictHereHouseNumberAddressOk || hereHouseNumberGenericDistrictValidated);
   const useValidatedMemory = !memoryHit && !trustedLocal ? validatedAutomaticMemory : null;
@@ -7223,7 +7237,7 @@ if (shouldAutoSaveAddressMemory) {
     decisionReason = strong ? "SHOPEE_GPS_STREET_VALIDATED" :
       selectedSheetPoint.quality === "STREET_NEAR" ? "SHOPEE_GPS_STREET_TERRITORY_VERIFIED" :
       selectedSheetPoint.quality === "CITY_ONLY" ? "SHOPEE_GPS_BAIRRO_UNVERIFIED_APPROXIMATE" : "SHOPEE_GPS_BAIRRO_VERIFIED";
-    status = "OK";
+    status = nationalShopeeGps ? "PARCIAL" : "OK";
     finalSource = "SHOPEE_GPS";
     finalMatchType = decisionReason;
     coordinatePrecision = selectedSheetPoint.distanceM == null || selectedSheetPoint.quality === "CITY_ONLY" ? undefined : "STREET";
@@ -7272,7 +7286,7 @@ if (shouldAutoSaveAddressMemory) {
   // Preserve the legacy API codes for compatibility. Unresolved scoped rows
   // have PARCIAL plus locationResolved=false, and become eligible for recovery.
   if (shopeeGpsScope && (lat == null || lng == null)) status = "PARCIAL";
-  const shouldRecoverSheetGps = shopeeGpsScope && status === "PARCIAL" && (lat == null || lng == null) && !memoryHit;
+  const shouldRecoverSheetGps = useLegacySheetGps && status === "PARCIAL" && (lat == null || lng == null) && !memoryHit;
   const shopeeGpsRecovery = shouldRecoverSheetGps && hasSheetCoordinate
     ? recoverShopeeSheetGps({ ...gpsAddress, lat: row.latFromSheet, lng: row.lngFromSheet })
     : null;
@@ -7382,7 +7396,7 @@ if (shouldAutoSaveAddressMemory) {
     sequence: row?.sequence ?? "",
     ...sourceMetadata,
     bairro: bairroFinal,
-    city: cityForDecision,
+    city: nationalShopeeGps && selectedSheetPoint && nationalMunicipality ? nationalMunicipality.cityLabel : cityForDecision,
     cep: normalized.cep || cepIn,
 
     // ✅ ESTE É O CAMPO QUE TEM QUE IR PRA "Destination Address" NA TABELA
@@ -7415,7 +7429,7 @@ if (shouldAutoSaveAddressMemory) {
         }
       : {}),
     status: finalManualStatus ?? status,
-    ...(shopeeGpsScope ? {
+    ...(shopeeGpsScope || (selectedSheetPoint && nationalShopeeGps) ? {
       ...sheetCoordinates, locationResolved: lat != null && lng != null,
       ...(selectedSheetPoint ? { shopeeGpsQuality: selectedSheetPoint.quality, shopeeGpsDistanceM: selectedSheetPoint.distanceM } : {}),
       ...(replacedApproximateHere ? { shopeeGpsReplacedApproximateHere: true } : {}),
@@ -7424,7 +7438,7 @@ if (shouldAutoSaveAddressMemory) {
         ? { shopeeGpsEvidence: shopeeGpsRecovery?.evidence ?? shopeeGpsAssessment?.evidence } : {}),
     } : {}),
     ...(coordinatePrecision ? { coordinatePrecision } : {}),
-    ...(shopeeGpsAssessment?.position ? { shopeeGpsValidation: "ACCEPTED" } : {}),
+    ...(shopeeGpsAssessment?.position || (selectedSheetPoint && nationalShopeeGps) ? { shopeeGpsValidation: "ACCEPTED" } : {}),
     ...(shopeeGpsAssessment?.reason ? { shopeeGpsValidationRejectedReason: shopeeGpsAssessment.reason } : {}),
     ...(shopeeGpsPreviousDecisionReason ? { shopeeGpsPreviousDecisionReason } : {}),
     ...(shopeeGpsRecovery?.reason ? { shopeeGpsRecoveryRejectedReason: shopeeGpsRecovery.reason } : {}),
@@ -7703,6 +7717,9 @@ export async function POST(req: Request) {
 
     jobId = String(body?.jobId || "").trim();
     let spreadsheetName: string | null = null;
+    let nationalOwner: { jobId: string; userId: string } | null = null;
+    const nationalRead = isNationalMemoryReadEnabled();
+    const nationalWrite = isNationalMemoryWriteEnabled();
 
     if (!jobId && role === "USER") {
       return NextResponse.json(
@@ -7739,6 +7756,7 @@ export async function POST(req: Request) {
         );
       }
       spreadsheetName = job.originalName || job.storedName || null;
+      if ((nationalRead || nationalWrite) && job.userId === userId) nationalOwner = { jobId, userId };
 
       await consumeRouteAllowance({
         userId,
@@ -7823,6 +7841,24 @@ export async function POST(req: Request) {
       cacheSnapshot: getProcessCacheSnapshot(runState),
     });
 
+    const nationalConfirmation = nationalOwner ? await import("@/app/lib/national-memory-confirmation") : null;
+    const nationalCandidates = nationalConfirmation && nationalOwner
+      ? rowsIn.map((row, i) => nationalConfirmation.verifiedNationalMemoryImport(row, nationalOwner, i))
+      : [];
+    const nationalMatches = nationalRead && nationalConfirmation && nationalCandidates.some(Boolean) ? await (async () => {
+      const { readPreparedNationalMemoryBatch, readPilotNationalManualRecords } = await import("@/app/lib/national-memory-pilot");
+      const batch = await readPreparedNationalMemoryBatch(
+        nationalCandidates.map((candidate) => candidate ?? { status: "ineligible", reason: "unverified_import" }),
+        async (keys) => {
+          const records = await readPilotNationalManualRecords(prisma.addressMemory, keys);
+          if (process.env.NODE_ENV !== "production" || !records.length) return records;
+          const checkTerritory = await nationalConfirmation.getNationalMemoryTerritoryCheck();
+          return records.filter((record) => checkTerritory(record.key, record));
+        },
+      );
+      return batch.rows;
+    })() : [];
+
     const concurrency = 5;
     const results: any[] = new Array(rowsIn.length);
     let index = 0;
@@ -7833,7 +7869,37 @@ export async function POST(req: Request) {
       while (index < rowsIn.length) {
         const i = index++;
         try {
-          results[i] = await processOne(rowsIn[i], baseOrigin, debugMemory, runState);
+          const row = rowsIn[i];
+          const nationalMatch = nationalMatches[i];
+          if (nationalMatch?.status === "manual_match") {
+            const original = String(row.original).trim();
+            const { quadra, lote } = extractByRegex(original);
+            results[i] = {
+              sequence: row.sequence ?? "",
+              ...(row.sourceType ? { sourceType: String(row.sourceType) } : {}),
+              ...(row.cliente ? { cliente: String(row.cliente) } : {}),
+              original,
+              bairro: row.bairro ?? "",
+              city: row.city ?? "",
+              cep: normalizeCep(String(row.cep || "")),
+              normalized: null,
+              normalizedLine: original,
+              quadraAuto: quadra,
+              loteAuto: lote,
+              notesAuto: "",
+              model: "",
+              usedGemini: false,
+              source: nationalMatch.source,
+              matchType: nationalMatch.source,
+              decisionReason: "MEMORY_NATIONAL_MANUAL_EXACT",
+              coordinatePrecision: "MEMORY",
+              locationResolved: true,
+              status: "CONFIRMADO",
+              ...nationalMatch.coordinates,
+            };
+          } else {
+            results[i] = await processOne(row, baseOrigin, debugMemory, runState);
+          }
         } catch (e: any) {
           results[i] = {
             sequence: rowsIn[i]?.sequence ?? "",
@@ -7856,6 +7922,12 @@ export async function POST(req: Request) {
             error: e?.message || "Erro ao processar linha",
           };
         } finally {
+          const candidate = nationalCandidates[i];
+          if (nationalOwner && nationalConfirmation && candidate) {
+            const reference = nationalConfirmation.issueNationalMemoryConfirmation(nationalOwner, i, candidate, results[i]);
+            if (reference) results[i].nationalMemoryConfirmation = reference;
+          }
+
           completedCount += 1;
 
           if (completedCount % 20 === 0 || completedCount === rowsIn.length) {
@@ -7913,7 +7985,26 @@ export async function POST(req: Request) {
       cacheSnapshot: getProcessCacheSnapshot(runState),
     });
 
-    const workspace = { autoGrouped: true, importedStopGroups: buildAutoStopGroups(results) };
+    let importedStopGroups = buildAutoStopGroups(results);
+    if (nationalMatches.some((match) => match.status === "manual_match")) {
+      const nationalStopGroups = new Map<string, number[]>();
+      for (const [i, match] of nationalMatches.entries()) {
+        const candidate = nationalCandidates[i];
+        if (!candidate || match.status !== "manual_match") continue;
+        const indexes = nationalStopGroups.get(candidate.key) ?? [];
+        indexes.push(i);
+        nationalStopGroups.set(candidate.key, indexes);
+      }
+      // A national hit cannot become the representative of another address
+      // that happens to display identical text in the legacy grouping.
+      importedStopGroups = importedStopGroups
+        .map((group) => ({ ...group, idxs: group.idxs.filter((i) => nationalMatches[i]?.status !== "manual_match") }))
+        .filter(({ idxs }) => idxs.length > 1);
+      for (const [key, idxs] of nationalStopGroups) {
+        if (idxs.length > 1) importedStopGroups.push({ key, idxs });
+      }
+    }
+    const workspace = { autoGrouped: true, importedStopGroups };
     let resultPath: string | null = null;
 
     // ✅ no final, marca DONE e salva resultado completo
@@ -8023,6 +8114,27 @@ export async function POST(req: Request) {
       rows: results.length,
       ...hereJobMetrics,
     });
+    if (isNationalMemoryShadowEnabled()) {
+      const started = performance.now();
+      const before = process.memoryUsage();
+      try {
+        const { collectNationalMemoryShadow, nationalInputFromProcessRow, readNationalMemoryExact } =
+          await import("@/app/lib/national-memory-shadow");
+        const metrics = await collectNationalMemoryShadow(rowsIn.map(nationalInputFromProcessRow), {
+          readExact: (keys) => readNationalMemoryExact(prisma.addressMemory, keys),
+        });
+        const after = process.memoryUsage();
+        console.info("[NATIONAL_MEMORY_SHADOW]", {
+          ...metrics,
+          elapsedMs: performance.now() - started,
+          heapUsedDeltaBytes: after.heapUsed - before.heapUsed,
+          rssDeltaBytes: after.rss - before.rss,
+        });
+      } catch {
+        console.warn("[NATIONAL_MEMORY_SHADOW_FAILED]", { rows: rowsIn.length });
+      }
+    }
+
     return NextResponse.json({
       total: results.length,
       rows: results,

@@ -5,6 +5,7 @@ import { checkShopeeGpsAssets } from "./scripts/check-shopee-gps-assets";
 const nextConfig: NextConfig = {
   serverExternalPackages: ["@arcgis/core"],
   outputFileTracingIncludes: {
+    "/api/address-memory": ["./data/localfirst/shopee-gps-municipalities/*"],
     "/api/process": [
       "./app/data/goiania_local_first_by_bairro_v4/**/*.json",
       "./data/localfirst/aparecida/*.json",
@@ -12,6 +13,7 @@ const nextConfig: NextConfig = {
       "./public/data/aparecida_lotes.min.geojson",
       "./public/data/aparecida_lot_centroids*.json",
       "./data/localfirst/shopee-gps-territory/*",
+      "./data/localfirst/shopee-gps-municipalities/*",
     ],
   },
   webpack: (config, { isServer }) => {
