@@ -7237,7 +7237,7 @@ if (shouldAutoSaveAddressMemory) {
     decisionReason = strong ? "SHOPEE_GPS_STREET_VALIDATED" :
       selectedSheetPoint.quality === "STREET_NEAR" ? "SHOPEE_GPS_STREET_TERRITORY_VERIFIED" :
       selectedSheetPoint.quality === "CITY_ONLY" ? "SHOPEE_GPS_BAIRRO_UNVERIFIED_APPROXIMATE" : "SHOPEE_GPS_BAIRRO_VERIFIED";
-    status = nationalShopeeGps ? "PARCIAL" : "OK";
+    status = "OK";
     finalSource = "SHOPEE_GPS";
     finalMatchType = decisionReason;
     coordinatePrecision = selectedSheetPoint.distanceM == null || selectedSheetPoint.quality === "CITY_ONLY" ? undefined : "STREET";

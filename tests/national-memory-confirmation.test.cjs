@@ -453,10 +453,11 @@ test('Shopee national uses the existing processing route in multiple states with
   assert.deepEqual(result.body.workspace.importedStopGroups, []);
   result.body.rows.forEach((row, index) => {
     assert.equal(row.source, 'SHOPEE_GPS', cities[index].join('/'));
-    assert.equal(row.status, 'PARCIAL');
+    assert.equal(row.status, 'OK');
     assert.equal(row.locationResolved, true);
     assert.equal(row.shopeeGpsQuality, 'CITY_ONLY');
     assert.equal(row.shopeeGpsValidation, 'ACCEPTED');
+    assert.equal(row.decisionReason, 'SHOPEE_GPS_BAIRRO_UNVERIFIED_APPROXIMATE');
     assert.deepEqual([row.lat, row.lng], cities[index].slice(2));
     assert.equal(row.nationalMemoryConfirmation, undefined);
   });
@@ -495,6 +496,7 @@ test('national Shopee and manual IBGE run independently and together with manual
   const first = await upload([row], fixture);
   const delivery = first.body.rows[0];
   assert.equal(delivery.source, 'SHOPEE_GPS');
+  assert.equal(delivery.status, 'OK');
   assert.deepEqual({ lat: delivery.lat, lng: delivery.lng }, sheetPoint);
   assert.equal(memories.size, 0);
   const { applyManualCoordinateToState } = offline.readModule('app/lib/manual-correction-persistence.ts');
@@ -617,7 +619,7 @@ test('geometric SPX witnesses from 17 municipalities verify the margin and legac
     const { name, label, gps, point } = expected[index];
     assert.equal(row.source === 'SHOPEE_GPS', gps, name + ' ' + label);
     if (gps) {
-      assert.equal(row.status, 'PARCIAL');
+      assert.equal(row.status, 'OK');
       assert.deepEqual({ lat: row.lat, lng: row.lng }, { lat: point.lat, lng: point.lng });
     }
   });
