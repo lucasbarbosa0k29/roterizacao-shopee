@@ -29,6 +29,13 @@ import {
 } from "./lib/tutorial";
 import { buildCondoMemoryKeyPlan, type CondoMemoryKey } from "./lib/condo-memory-keys";
 
+import {
+  getManualCondoPoint,
+  groupCondosByManualMemory,
+  readCondoGroupMembers,
+  type CondoMemoryPoint,
+} from "./lib/condo-manual-memory-groups";
+
 const AparecidaArcgisMap = dynamic(
   () => import("./components/AparecidaArcgisMap"),
   { ssr: false }
@@ -85,6 +92,7 @@ type RowItem = {
   lng?: number | null;
 
   // vindo do /api/process
+  manualMemoryCoordinates?: CondoMemoryPoint | null;
   nationalMemoryConfirmation?: { key: string; index: number; signature: string };
   notesAuto?: string; // ✅ complemento limpo
   quadraAuto?: string;
@@ -2155,7 +2163,7 @@ useEffect(() => {
       }
     }
 
-    const groupItems: { id: string; idxs: number[] }[] = [];
+    let groupItems: { id: string; idxs: number[] }[] = [];
     const singles: number[] = [];
     const singlesSet = new Set<number>();
     const pushSingle = (...idxs: number[]) => {
@@ -2353,8 +2361,29 @@ useEffect(() => {
       }
     }
 
+    const brokenCondoMembers = condoGrouped
+      ? Array.from(condoBreakIds, (id) => new Set(readCondoGroupMembers(id)))
+      : [];
+    const brokenMemoryGroups = condoGrouped
+      ? Array.from(condoBreakIds)
+        .filter((id) => id.startsWith("condo_memory:"))
+        .map((id) => new Set(readCondoGroupMembers(id)))
+      : [];
+    const excludedMemoryMembers = new Set<number>();
+    if (condoGrouped) {
+      for (const [id, idxs] of Object.entries(groupItemExclusions)) {
+        if (id.startsWith("condo_memory:")) {
+          for (const idx of idxs) excludedMemoryMembers.add(Number(idx));
+        }
+      }
+    }
+
     const remainingBuckets = new Map<number, number[]>();
     for (const idx of notInManual) {
+      if (excludedMemoryMembers.has(idx)) {
+        pushSingle(idx);
+        continue;
+      }
       const root = findRemaining(idx);
       const arr = remainingBuckets.get(root) || [];
       arr.push(idx);
@@ -2394,6 +2423,11 @@ useEffect(() => {
         pushSingle(...sorted);
         continue;
       }
+      // A manually broken memory group can contain a whole legacy subgroup.
+      if (brokenMemoryGroups.some((members) => sorted.every((idx) => members.has(idx)))) {
+        pushSingle(...sorted);
+        continue;
+      }
 
       groupItems.push({ id, idxs: sorted });
     }
@@ -2408,6 +2442,33 @@ useEffect(() => {
     // singles
     for (const idx of singles.sort((a, b) => a - b)) {
       groupItems.push({ id: `single_${idx}`, idxs: [idx] });
+    }
+
+    if (condoGrouped) {
+      const protectedIdxs = new Set<number>();
+      for (const members of brokenCondoMembers) {
+        for (const idx of members) protectedIdxs.add(idx);
+      }
+      for (const idxs of Object.values(groupItemExclusions)) {
+        for (const idx of idxs) protectedIdxs.add(Number(idx));
+      }
+      for (const { id, idxs } of groupItems) {
+        if (groupItemExclusions[id]?.length) {
+          for (const idx of idxs) protectedIdxs.add(idx);
+        }
+      }
+      if (autoBreakIds.size) {
+        for (const { key, idxs } of importedStopGroups ?? buildAutoStopGroups(rows)) {
+          if (autoBreakIds.has(`auto_${key}`)) {
+            for (const idx of idxs) protectedIdxs.add(idx);
+          }
+        }
+      }
+      groupItems = groupCondosByManualMemory(
+        groupItems,
+        (idx) => idxToManualGroup.has(idx) ? null : getManualCondoPoint(rows[idx], manualEdits[idx]?.confirmed),
+        protectedIdxs,
+      );
     }
 
     // ordenar por sequence num
@@ -2507,7 +2568,7 @@ useEffect(() => {
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, manualEdits, manualGroups, autoGrouped, importedStopGroups, autoBreakIds, condoGrouped, condoBreakIds]);
+  }, [rows, manualEdits, manualGroups, autoGrouped, importedStopGroups, autoBreakIds, condoGrouped, condoBreakIds, groupItemExclusions]);
 
   const visibleGroupedRows: GroupedRow[] = useMemo(() => {
     function seqNumOf(i: number) {
@@ -3322,6 +3383,17 @@ function clearReview(groupId: string) {
       coord: args.coord,
       manualEditPatch: args.manualEditPatch,
     });
+    for (const idx of args.idxsToApply) {
+      const row = nextState.rows[idx];
+      if (row) {
+        nextState.rows[idx] = {
+          ...row,
+          manualMemoryCoordinates: idx === args.nationalConfirmationIdx && row.nationalMemoryConfirmation
+            ? null
+            : getManualCondoPoint(rows[idx], manualEdits[idx]?.confirmed),
+        };
+      }
+    }
 
     setManualEdits(nextState.manualEdits);
     setRows(nextState.rows);
@@ -3355,12 +3427,7 @@ function clearReview(groupId: string) {
 
     try {
       const selectedReference = rows[args.nationalConfirmationIdx]?.nationalMemoryConfirmation;
-      const snapshot = args.idxsToApply
-        .filter((idx) => selectedReference ? idx === args.nationalConfirmationIdx : !rows[idx]?.nationalMemoryConfirmation)
-        .map((idx) => rows[idx])
-        .filter(Boolean);
-
-      const seen = new Set<string>();
+      const saves = new Map<string, Promise<CondoMemoryPoint | null | undefined>>();
 
       function makeBaseAddress(addr: string) {
         return addr
@@ -3376,10 +3443,10 @@ function clearReview(groupId: string) {
 
       function save(address: string, city: string, reference?: RowItem["nationalMemoryConfirmation"]) {
         const key = reference?.key ?? `${address}||${city}`.toUpperCase();
-        if (seen.has(key)) return;
-        seen.add(key);
+        const pendingSave = saves.get(key);
+        if (pendingSave) return pendingSave;
 
-        return fetch("/api/address-memory", {
+        const request = fetch("/api/address-memory", {
           method: "POST",
           credentials: "include",
           headers: { "Content-Type": "application/json" },
@@ -3413,9 +3480,12 @@ function clearReview(groupId: string) {
                 status: response.status,
                 body: errorText,
               });
+              return undefined;
             }
 
-            return response;
+            const data = await response.json();
+            const saved = data.saved;
+            return saved?.createdBy ? getManualCondoPoint({ manualMemoryCoordinates: saved }) : undefined;
           })
           .catch((error) => {
             console.error("Falha ao salvar AddressMemory (rede)", {
@@ -3423,26 +3493,45 @@ function clearReview(groupId: string) {
               city,
               error,
             });
+            return undefined;
           });
+        saves.set(key, request);
+        return request;
       }
 
-      const tasks: Array<Promise<any> | undefined> = [];
-      for (const r of snapshot) {
-        const full = String(r.original || "").trim();
-        const city = String(r.city || "").trim();
-        if (!full) continue;
+      const pendingPoints = args.idxsToApply.map(async (idx) => {
+        const row = rows[idx];
+        const full = String(row?.original || "").trim();
+        if (!full) return null;
+        const city = String(row.city || "").trim();
 
-        const primaryTask = save(full, city, r.nationalMemoryConfirmation);
-        tasks.push(primaryTask);
-        if (r.nationalMemoryConfirmation) continue;
-
+        if (selectedReference ? idx !== args.nationalConfirmationIdx : row.nationalMemoryConfirmation) return null;
+        const reference = row.nationalMemoryConfirmation;
+        const primaryTask = save(full, city, reference);
+        if (reference) return null;
         const base = makeBaseAddress(full);
         if (base && base.length >= 6 && base.toUpperCase() !== full.toUpperCase()) {
-          tasks.push(save(base, city));
+          void save(base, city);
         }
-      }
+        const point = await primaryTask;
+        return point !== undefined ? { idx, point } : null;
+      });
 
-      void Promise.allSettled(tasks.filter(Boolean) as Promise<any>[]);
+      void Promise.allSettled(pendingPoints).then((results) => {
+        setRows((current) => {
+          const updated = current.slice();
+          let changed = false;
+          for (const result of results) {
+            if (result.status !== "fulfilled" || !result.value) continue;
+            const { idx, point } = result.value;
+            if (current[idx] === nextState.rows[idx]) {
+              updated[idx] = { ...current[idx], manualMemoryCoordinates: point };
+              changed = true;
+            }
+          }
+          return changed ? updated : current;
+        });
+      });
     } catch {
       // silencioso para nao bloquear a UI
     }

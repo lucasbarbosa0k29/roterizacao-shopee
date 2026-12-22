@@ -3595,7 +3595,7 @@ async function processOne(
         continue;
       }
 
-      manualMemoryConfirmed = shopeeGpsScope && !!mem.createdBy && candidate.kind === "exact";
+      manualMemoryConfirmed = !!mem.createdBy;
       memoryHit = { lat: mem.lat, lng: mem.lng, label: mem.label };
       memoryHitKind = candidate.kind;
       matchedMemoryKey = candidate.key;
@@ -7274,7 +7274,7 @@ if (shouldAutoSaveAddressMemory) {
     finalMatchType = "MEMORY_APPROX";
   }
 
-  const finalManualStatus = shopeeGpsScope && memoryHit && manualMemoryConfirmed
+  const finalManualStatus = shopeeGpsScope && memoryHit && manualMemoryConfirmed && memoryHitKind === "exact"
     ? "CONFIRMADO" as const : null;
   if (shopeeGpsScope && memoryHit) {
     ({ lat, lng } = memoryHit);
@@ -7444,6 +7444,9 @@ if (shouldAutoSaveAddressMemory) {
     ...(shopeeGpsRecovery?.reason ? { shopeeGpsRecoveryRejectedReason: shopeeGpsRecovery.reason } : {}),
     lat,
     lng,
+    ...(manualMemoryConfirmed && memoryHit
+      ? { manualMemoryCoordinates: { lat: memoryHit.lat, lng: memoryHit.lng } }
+      : {}),
     decisionReason,
     geocodeConfidence: finalGeocodeConfidenceDiag.confidence,
     geocodeConfidenceLevel: finalGeocodeConfidenceDiag.level,

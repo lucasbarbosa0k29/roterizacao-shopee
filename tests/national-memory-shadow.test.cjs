@@ -143,7 +143,7 @@ test('both legacy approximate queries filter every national version before take'
   }
 });
 
-test('actual POST before, off and on preserves coordinates, source, status and full response for four cities', async () => {
+test('actual POST before, off and on preserves the response apart from confirmed grouping evidence', async () => {
   const files = ['app/api/process/route.ts', 'app/lib/address-memory-approx.ts'];
   const sourceOverrides = Object.fromEntries(files.map((file) => [
     file, execFileSync('git', ['show', 'HEAD:' + file], { encoding: 'utf8' }),
@@ -172,11 +172,17 @@ test('actual POST before, off and on preserves coordinates, source, status and f
       const prior = await baseline.post(rows, fixture);
       const disabled = await current.post(rows, fixture);
       assert.equal(metrics.length, 0);
-      assert.deepEqual(disabled, prior);
+      const expectedBody = {
+        ...prior.body,
+        rows: prior.body.rows.map((row) => memory ? {
+          ...row, manualMemoryCoordinates: { lat: memory.lat, lng: memory.lng },
+        } : row),
+      };
+      assert.deepEqual(disabled, { ...prior, body: expectedBody });
       localMode('1');
       const enabled = await current.post(rows, fixture);
       assert.equal(enabled.status, 200);
-      assert.deepEqual(enabled.body, prior.body);
+      assert.deepEqual(enabled.body, expectedBody);
       assert.deepEqual(enabled.calls, prior.calls);
       assert.deepEqual(enabled.memoryCalls.filter((call) => !nationalLookup(call)), prior.memoryCalls);
       const national = enabled.memoryCalls.filter(nationalLookup);

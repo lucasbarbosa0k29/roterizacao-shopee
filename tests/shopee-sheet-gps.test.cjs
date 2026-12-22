@@ -98,7 +98,19 @@ test('preserves a confirmed memory point ahead of sheet GPS', async () => {
   assert.equal(result.status, 'CONFIRMADO');
   assert.equal(result.lat, fixture.memory.lat);
   assert.equal(result.lng, fixture.memory.lng);
+  assert.deepEqual(result.manualMemoryCoordinates, { lat: fixture.memory.lat, lng: fixture.memory.lng });
   assert.ok(calls.every(call => call.endpoint === 'gemini'));
+});
+
+test('exposes manual memory coordinates outside the Shopee GPS scope without changing geocoding', async () => {
+  const input = { original: 'Rua Aurora, 13', bairro: 'Centro', city: 'São Paulo' };
+  const point = { lat: -23.548, lng: -46.637 };
+  const automatic = await run(input, { ...fixtureFor(input), memory: { ...point, createdBy: null } });
+  const manual = await run(input, { ...fixtureFor(input), memory: { ...point, createdBy: 'offline-user' } });
+  const { manualMemoryCoordinates, ...rest } = manual.result;
+  assert.deepEqual(manualMemoryCoordinates, point);
+  assert.deepEqual(rest, automatic.result);
+  assert.deepEqual(manual.calls, automatic.calls);
 });
 
 test('preserves a verified Aparecida parcel ahead of eligible sheet GPS', async () => {
