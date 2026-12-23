@@ -1,10 +1,12 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
+import { registerArcgisView, type ArcgisViewportRef } from "../lib/arcgis-viewport";
 
 type Props = {
   center?: { lat: number; lng: number } | null;
   onPick: (pos: { lat: number; lng: number }) => void;
+  viewport?: ArcgisViewportRef;
 };
 
 const APARECIDA_LOTES_URL = "/data/aparecida_lotes.visual.geojson";
@@ -126,7 +128,7 @@ function detachSharedView(container: HTMLDivElement | null) {
   } catch {}
 }
 
-export default function AparecidaArcgisMap({ center, onPick }: Props) {
+export default function AparecidaArcgisMap({ center, onPick, viewport }: Props) {
   const divRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -142,21 +144,35 @@ export default function AparecidaArcgisMap({ center, onPick }: Props) {
   useEffect(() => {
     ensureArcgisThemeCss();
     const container = divRef.current;
+    const viewpoint = viewport?.current.viewpoint?.clone();
+    let releaseViewport: (() => void) | undefined;
 
     if (mapInitialized) {
       if (container && sharedView) {
         attachSharedView(container);
+        const view = sharedView;
+        releaseViewport = registerArcgisView(viewport, view);
 
-        if (center && Number.isFinite(center.lat) && Number.isFinite(center.lng)) {
+        if (viewpoint) {
+          view.viewpoint = viewpoint;
+          view.closePopup();
+          clearSelectedLot();
+          if (sharedMarker) view.graphics.remove(sharedMarker);
+          sharedMarker = null;
+          suppressNextCenterGoTo = false;
+          lastExternalCenterKey = center ? `${center.lat.toFixed(6)},${center.lng.toFixed(6)}` : "";
+          if (center) setMarker(center.lat, center.lng);
+        } else if (center && Number.isFinite(center.lat) && Number.isFinite(center.lng)) {
           const key = `${center.lat.toFixed(6)},${center.lng.toFixed(6)}`;
 
           if (key !== lastExternalCenterKey) {
             lastExternalCenterKey = key;
             suppressNextCenterGoTo = false;
 
-            Promise.resolve(sharedView.when?.()).then(() => {
+            Promise.resolve(view.when?.()).then(() => {
+              if (view.container !== container) return;
               try {
-                sharedView.goTo(
+                view.goTo(
                   { center: [center.lng, center.lat], zoom: 18 },
                   { animate: false }
                 );
@@ -169,7 +185,10 @@ export default function AparecidaArcgisMap({ center, onPick }: Props) {
           }
         }
       }
-      return () => detachSharedView(container);
+      return () => {
+        releaseViewport?.();
+        detachSharedView(container);
+      };
     }
 
     let mounted = true;
@@ -198,6 +217,7 @@ export default function AparecidaArcgisMap({ center, onPick }: Props) {
         // Another valid mount may have completed the same async import first.
         if (mapInitialized) {
           attachSharedView(container);
+          releaseViewport = registerArcgisView(viewport, sharedView);
           return;
         }
         mapInitialized = true;
@@ -277,9 +297,13 @@ export default function AparecidaArcgisMap({ center, onPick }: Props) {
         sharedView = new MapView({
           container,
           map: sharedMap,
-          center: center ? [center.lng, center.lat] : [-49.2439, -16.8233],
-          zoom: center ? 18 : 16,
+          ...(viewpoint ? { viewpoint } : {
+            center: center ? [center.lng, center.lat] : [-49.2439, -16.8233],
+            zoom: center ? 18 : 16,
+          }),
         });
+        const view = sharedView;
+        releaseViewport = registerArcgisView(viewport, view);
 
         try {
           sharedView.popup.autoPanEnabled = false;
@@ -299,7 +323,8 @@ export default function AparecidaArcgisMap({ center, onPick }: Props) {
 
         if (!sharedClickHandle) sharedClickHandle = sharedView.on("click", (event: any) => {
           const view = sharedView;
-          if (!view) return;
+          const clickContainer = view?.container;
+          if (!clickContainer) return;
 
           const p = event?.mapPoint ?? view.toMap({ x: event?.x, y: event?.y });
           if (!p) return;
@@ -314,6 +339,7 @@ export default function AparecidaArcgisMap({ center, onPick }: Props) {
 
           Promise.resolve(view.hitTest(event, { include: [sharedLotLayer] }))
             .then((hit: any) => {
+              if (sharedView !== view || view.container !== clickContainer) return;
               const feature =
                 hit?.results?.find((r: any) => r?.graphic?.layer === sharedLotLayer)?.graphic ||
                 null;
@@ -334,22 +360,22 @@ export default function AparecidaArcgisMap({ center, onPick }: Props) {
             });
         });
 
+        if (!sharedMap.layers.includes(sharedLotLayer)) {
+          sharedMap.add(sharedLotLayer);
+        }
+
         if (center) {
           lastExternalCenterKey = `${center.lat.toFixed(6)},${center.lng.toFixed(6)}`;
 
-          try {
-            await sharedView.when?.();
-            await sharedView.goTo(
-              { center: [center.lng, center.lat], zoom: 18 },
-              { animate: false }
-            );
-          } catch {}
-
-          setMarker(center.lat, center.lng);
-        }
-
-        if (!sharedMap.layers.includes(sharedLotLayer)) {
-          sharedMap.add(sharedLotLayer);
+          if (!viewpoint) {
+            try {
+              await view.when?.();
+              if (mounted && view.container === container) {
+                await view.goTo({ center: [center.lng, center.lat], zoom: 18 }, { animate: false });
+              }
+            } catch {}
+          }
+          if (mounted && view.container === container) setMarker(center.lat, center.lng);
         }
 
         try {
@@ -379,6 +405,7 @@ export default function AparecidaArcgisMap({ center, onPick }: Props) {
 
     return () => {
       mounted = false;
+      releaseViewport?.();
       detachSharedView(container);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

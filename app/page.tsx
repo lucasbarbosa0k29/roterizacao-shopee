@@ -12,6 +12,7 @@ import {
   updateHistoryDb,
 } from "./lib/history-db";
 import { applyManualCoordinateToState } from "./lib/manual-correction-persistence";
+import type { ArcgisViewportRef } from "./lib/arcgis-viewport";
 import { getRowDisplayIdentifier, isImileRow } from "./lib/row-display-identifier";
 import { isShopeeGpsCity } from "./lib/shopee-gps-scope";
 import {
@@ -63,7 +64,14 @@ const GoogleValidationMap = dynamic(
 
 type ManualMapProvider = "here" | "arcgis" | "google";
 type PrimaryManualMapProvider = "here" | "arcgis";
-type ArcgisCityKey = "aparecida" | "goiania" | "trindade" | "hidrolandia";
+const ARCGIS_CITIES = {
+  goiania: "Goiânia",
+  aparecida: "Aparecida de Goiânia",
+  hidrolandia: "Hidrolândia",
+  trindade: "Trindade",
+} as const;
+type ArcgisCitySelection = keyof typeof ARCGIS_CITIES | "auto";
+type ArcgisCityKey = keyof typeof ARCGIS_CITIES;
 type TrindadeManualPick = {
   lat: number;
   lng: number;
@@ -1629,6 +1637,8 @@ if (rows.length > 0 && jobProgress?.status === "DONE") return;
 
   const [pinLatLng, setPinLatLng] = useState<{ lat: number; lng: number } | null>(null);
   const [manualMapProvider, setManualMapProvider] = useState<ManualMapProvider>("here");
+  const [manualArcgisCity, setManualArcgisCity] = useState<ArcgisCitySelection>("auto");
+  const arcgisViewport: ArcgisViewportRef = useRef({ view: null, viewpoint: null });
   const [lastPrimaryManualMapProvider, setLastPrimaryManualMapProvider] =
     useState<PrimaryManualMapProvider>("here");
 // 🔒 evita hydration mismatch
@@ -1831,16 +1841,11 @@ useEffect(() => {
   }
 
   const modalCity = modalIdx !== null ? rows?.[modalIdx]?.city : "";
-  const arcgisCityKey = getArcgisCityKey(modalCity);
-  const forceArcgisOnly = isModalOpen && isAparecidaCity(modalCity);
+  const automaticArcgisCity = getArcgisCityKey(modalCity);
+  const arcgisCityKey = manualArcgisCity === "auto" ? automaticArcgisCity : manualArcgisCity;
   const showProviderToggle = isModalOpen;
-  const arcgisAvailable =
-    isModalOpen &&
-    !!arcgisCityKey &&
-    (arcgisCityKey === "aparecida" ||
-      arcgisCityKey === "goiania" ||
-      arcgisCityKey === "trindade" ||
-      arcgisCityKey === "hidrolandia");
+  const arcgisAvailable = isModalOpen && automaticArcgisCity !== null;
+  const forceArcgisOnly = isModalOpen && isAparecidaCity(modalCity);
 
   const activeMapProvider: ManualMapProvider =
     manualMapProvider === "google"
@@ -1850,6 +1855,51 @@ useEffect(() => {
         : forceArcgisOnly
           ? "arcgis"
           : "here";
+
+  const isOtherArcgisCity = isModalOpen && activeMapProvider === "arcgis" &&
+    arcgisCityKey !== automaticArcgisCity;
+
+  function changeArcgisCity(city: ArcgisCitySelection) {
+    const nextCity = city === "auto" ? automaticArcgisCity : city;
+    if (nextCity !== arcgisCityKey) {
+      const { view } = arcgisViewport.current;
+      if (view?.ready && view.container && view.viewpoint) {
+        arcgisViewport.current.viewpoint = view.viewpoint.clone();
+      }
+    }
+    setManualArcgisCity(city);
+  }
+
+  function changeManualMapProvider(provider: ManualMapProvider) {
+    if (provider !== "arcgis") arcgisViewport.current.viewpoint = null;
+    setManualMapProvider(provider);
+    if (provider !== "google") setLastPrimaryManualMapProvider(provider);
+  }
+
+  function pickArcgisPoint(pos: { lat: number; lng: number }) {
+    setPinLatLng(pos);
+    setPickedLabel("");
+    if (isOtherArcgisCity && automaticArcgisCity === "trindade") {
+      setTrindadeManualPick(null);
+      setPickedQuadra("");
+      setPickedLote("");
+    }
+  }
+
+  const arcgisCitySelector = isModalOpen && activeMapProvider === "arcgis" && automaticArcgisCity && (
+    <label className="mb-2 block text-[11px] font-medium text-slate-600">
+      Município cadastral
+      <select
+        value={manualArcgisCity === "auto" ? automaticArcgisCity : manualArcgisCity}
+        onChange={(event) => changeArcgisCity(event.target.value as ArcgisCitySelection)}
+        className="mt-1 block min-h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900"
+      >
+        {Object.entries(ARCGIS_CITIES).map(([city, label]) => (
+          <option key={city} value={city}>{label}</option>
+        ))}
+      </select>
+    </label>
+  );
 
   async function copyTextWithFallback(text: string) {
     if (!text || typeof document === "undefined") return false;
@@ -3422,6 +3472,8 @@ function clearReview(groupId: string) {
     const current = getShownAddress(idx);
 
     setModalIdx(idx);
+    setManualArcgisCity("auto");
+    arcgisViewport.current.viewpoint = null;
     setModalOriginal(original);
     setModalValue(current);
 
@@ -6254,25 +6306,22 @@ onContextMenu={(e) => {
         {activeMapProvider === "arcgis" && arcgisCityKey === "aparecida" ? (
           <AparecidaArcgisMap
             center={pinLatLng}
-            onPick={({ lat, lng }) => {
-              setPinLatLng({ lat, lng });
-              setPickedLabel("");
-            }}
+            viewport={arcgisViewport}
+            onPick={pickArcgisPoint}
           />
         ) : activeMapProvider === "arcgis" && arcgisCityKey === "hidrolandia" ? (
           <HidrolandiaArcgisMap
             center={pinLatLng}
-            onPick={({ lat, lng }) => {
-              setPinLatLng({ lat, lng });
-              setPickedLabel("");
-            }}
+            viewport={arcgisViewport}
+            onPick={pickArcgisPoint}
           />
         ) : activeMapProvider === "arcgis" && arcgisCityKey === "trindade" ? (
           <TrindadeArcgisMap
             mode="manual"
             showChrome={false}
             center={pinLatLng}
-            focusRequest={{
+            viewport={arcgisViewport}
+            focusRequest={isOtherArcgisCity ? null : {
               lat: pinLatLng?.lat ?? null,
               lng: pinLatLng?.lng ?? null,
               address: modalValue || modalOriginal || "",
@@ -6287,10 +6336,10 @@ onContextMenu={(e) => {
               ),
               city: String(modalCity || ""),
             }}
-            onPick={({ lat, lng }) => {
+            onPick={isOtherArcgisCity ? pickArcgisPoint : ({ lat, lng }) => {
               setPinLatLng({ lat, lng });
             }}
-            onPickDetails={(details) => {
+            onPickDetails={isOtherArcgisCity ? undefined : (details) => {
               setTrindadeManualPick(details);
               setPickedLabel(details.address || details.label || "");
               setPickedCep("");
@@ -6301,10 +6350,8 @@ onContextMenu={(e) => {
         ) : activeMapProvider === "arcgis" && arcgisCityKey === "goiania" ? (
           <GoianiaArcgisMap
             center={pinLatLng}
-            onPick={({ lat, lng }) => {
-              setPinLatLng({ lat, lng });
-              setPickedLabel("");
-            }}
+            viewport={arcgisViewport}
+            onPick={pickArcgisPoint}
           />
         ) : activeMapProvider === "google" ? (
           <GoogleValidationMap
@@ -6344,10 +6391,7 @@ onContextMenu={(e) => {
                 {!forceArcgisOnly && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setManualMapProvider("here");
-                      setLastPrimaryManualMapProvider("here");
-                    }}
+                    onClick={() => changeManualMapProvider("here")}
                     className={[
                       "rounded-md px-3 py-1 text-[11px] font-semibold transition-colors md:text-xs",
                       activeMapProvider === "here"
@@ -6362,10 +6406,7 @@ onContextMenu={(e) => {
                 {arcgisAvailable && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setManualMapProvider("arcgis");
-                      setLastPrimaryManualMapProvider("arcgis");
-                    }}
+                    onClick={() => changeManualMapProvider("arcgis")}
                     title="Usar mapa ArcGIS"
                     className={[
                       "rounded-md px-3 py-1 text-[11px] font-semibold transition-colors md:text-xs",
@@ -6380,7 +6421,7 @@ onContextMenu={(e) => {
 
                 <button
                   type="button"
-                  onClick={() => setManualMapProvider("google")}
+                  onClick={() => changeManualMapProvider("google")}
                   className={[
                     "rounded-md px-3 py-1 text-[11px] font-semibold transition-colors md:text-xs",
                     activeMapProvider === "google"
@@ -6394,6 +6435,7 @@ onContextMenu={(e) => {
             </div>
           )}
 
+          {arcgisCitySelector}
           <div ref={searchBoxWrapRef} className="relative">
             <input
               data-tour="map-search-input"
@@ -6549,8 +6591,8 @@ onContextMenu={(e) => {
               <span className="font-semibold">GPS:</span>{" "}
               {pinLatLng ? `${pinLatLng.lat}, ${pinLatLng.lng}` : "-"}
               {pickedCep ? `  • CEP: ${pickedCep}` : ""}
-              {pickedQuadra ? `  • Quadra: ${pickedQuadra}` : ""}
-              {pickedLote ? `  • Lote: ${pickedLote}` : ""}
+              {!isOtherArcgisCity && pickedQuadra ? `  • Quadra: ${pickedQuadra}` : ""}
+              {!isOtherArcgisCity && pickedLote ? `  • Lote: ${pickedLote}` : ""}
             </div>
 
             <button
@@ -6594,10 +6636,7 @@ onContextMenu={(e) => {
                 {!forceArcgisOnly && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setManualMapProvider("here");
-                      setLastPrimaryManualMapProvider("here");
-                    }}
+                    onClick={() => changeManualMapProvider("here")}
                     className={[
                       "rounded-md px-2.5 py-0.5 text-[11px] font-semibold transition-colors",
                       activeMapProvider === "here"
@@ -6612,10 +6651,7 @@ onContextMenu={(e) => {
                 {arcgisAvailable && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setManualMapProvider("arcgis");
-                      setLastPrimaryManualMapProvider("arcgis");
-                    }}
+                    onClick={() => changeManualMapProvider("arcgis")}
                     title="Usar mapa ArcGIS"
                     className={[
                       "rounded-md px-2.5 py-0.5 text-[11px] font-semibold transition-colors",
@@ -6630,7 +6666,7 @@ onContextMenu={(e) => {
 
                 <button
                   type="button"
-                  onClick={() => setManualMapProvider("google")}
+                  onClick={() => changeManualMapProvider("google")}
                   className={[
                     "rounded-md px-2.5 py-0.5 text-[11px] font-semibold transition-colors",
                     activeMapProvider === "google"
@@ -6644,6 +6680,7 @@ onContextMenu={(e) => {
             </div>
           )}
 
+          {arcgisCitySelector}
           <div ref={searchBoxWrapRef} className="relative">
             <input
               data-tour="map-search-input"
@@ -6790,8 +6827,8 @@ onContextMenu={(e) => {
                 <span className="font-semibold">GPS:</span>{" "}
                 {pinLatLng ? `${pinLatLng.lat}, ${pinLatLng.lng}` : "-"}
                 {pickedCep ? `  • CEP: ${pickedCep}` : ""}
-                {pickedQuadra ? `  • Quadra: ${pickedQuadra}` : ""}
-                {pickedLote ? `  • Lote: ${pickedLote}` : ""}
+                {!isOtherArcgisCity && pickedQuadra ? `  • Quadra: ${pickedQuadra}` : ""}
+                {!isOtherArcgisCity && pickedLote ? `  • Lote: ${pickedLote}` : ""}
               </div>
 
               <button

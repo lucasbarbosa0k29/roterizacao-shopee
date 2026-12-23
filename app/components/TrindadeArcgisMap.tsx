@@ -2,6 +2,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { registerArcgisView, type ArcgisViewportRef } from "../lib/arcgis-viewport";
 
 import {
   formatTrindadeCentroidForPopupClient,
@@ -951,6 +952,7 @@ type Props = {
   focusRequest?: TrindadeFocusRequest | null;
   onPick?: (pos: { lat: number; lng: number }) => void;
   onPickDetails?: (details: TrindadePickDetails) => void;
+  viewport?: ArcgisViewportRef;
 };
 
 function buildOperationalPickDetails(
@@ -1461,6 +1463,7 @@ export default function TrindadeArcgisMap({
   onPick,
   onPickDetails,
   focusRequest,
+  viewport,
 }: Props) {
   const divRef = useRef<HTMLDivElement | null>(null);
   const layersRef = useRef<Partial<Record<LayerKey, any>>>({});
@@ -1518,13 +1521,15 @@ export default function TrindadeArcgisMap({
   } | null>(null);
 
   async function safeGoTo(target: any, signature: string) {
-    if (!sharedView) return;
+    const view = sharedView;
+    const container = divRef.current;
+    if (!view || !container) return;
     if (signature && signature === lastGoToSignatureRef.current) return;
     lastGoToSignatureRef.current = signature;
 
     try {
-      await sharedView.when?.();
-      await sharedView.goTo(target, { animate: false });
+      await view.when?.();
+      if (view.container === container) await view.goTo(target, { animate: false });
     } catch (error: any) {
       const message = String(error?.message || error || "");
       const name = String(error?.name || "");
@@ -1736,10 +1741,23 @@ export default function TrindadeArcgisMap({
   useEffect(() => {
     ensureArcgisThemeCss();
     const container = divRef.current;
+    const viewpoint = mode === "manual" ? viewport?.current.viewpoint?.clone() : undefined;
+    let releaseViewport: (() => void) | undefined;
 
     if (mapInitialized) {
       if (container && sharedView) {
         attachSharedView(container);
+        releaseViewport = registerArcgisView(viewport, sharedView);
+        if (viewpoint) {
+          sharedView.viewpoint = viewpoint;
+          sharedManualClickCenterEchoesToSuppress = 0;
+          if (sharedMarker) sharedView.graphics.remove(sharedMarker);
+          sharedMarker = null;
+          if (center) {
+            lastGoToSignatureRef.current = `${center.lat.toFixed(6)},${center.lng.toFixed(6)}|center`;
+            setMarker(center.lat, center.lng);
+          }
+        }
       }
 
       if (sharedMap && sharedManualVisualLayer) {
@@ -1757,6 +1775,7 @@ export default function TrindadeArcgisMap({
       });
 
       return () => {
+        releaseViewport?.();
         detachSharedView(container);
         try {
           if (sharedSelectedGraphic && sharedView?.graphics?.includes?.(sharedSelectedGraphic)) {
@@ -1773,7 +1792,6 @@ export default function TrindadeArcgisMap({
     }
 
     let mounted = true;
-    mapInitialized = true;
 
     (async () => {
       try {
@@ -1789,15 +1807,14 @@ export default function TrindadeArcgisMap({
           { default: SimpleRenderer },
           { default: LabelClass },
         ] = await loadArcgisModules();
-        sharedArcgisLayerDeps = { GeoJSONLayer, SimpleRenderer, LabelClass };
-
         const apiKey = process.env.NEXT_PUBLIC_ARCGIS_API_KEY;
         if (apiKey) esriConfig.apiKey = apiKey;
 
         if (!mounted || !container) {
-          mapInitialized = false;
           return;
         }
+        mapInitialized = true;
+        sharedArcgisLayerDeps = { GeoJSONLayer, SimpleRenderer, LabelClass };
 
         if (!sharedMap) {
           sharedMap = new Map({
@@ -1999,14 +2016,13 @@ export default function TrindadeArcgisMap({
         sharedView = new MapView({
           container,
           map: sharedMap,
-          center:
-            mode === "manual"
-              ? manualHasValidCenter
-                ? [center!.lng, center!.lat]
-                : manualDefaultCenter
+          ...(viewpoint ? { viewpoint } : {
+            center: mode === "manual"
+              ? (manualHasValidCenter ? [center!.lng, center!.lat] : manualDefaultCenter)
               : undefined,
-          extent: mode === "manual" ? undefined : sharedExtent,
-          zoom: mode === "manual" ? (manualHasValidCenter ? 18 : 12) : 12,
+            extent: mode === "manual" ? undefined : sharedExtent,
+            zoom: mode === "manual" && manualHasValidCenter ? 18 : 12,
+          }),
           constraints: {
             rotationEnabled: false,
           },
@@ -2014,6 +2030,7 @@ export default function TrindadeArcgisMap({
             dockEnabled: false,
           },
         });
+        releaseViewport = registerArcgisView(viewport, sharedView);
 
         if (mode === "manual" && center && Number.isFinite(center.lat) && Number.isFinite(center.lng)) {
           lastGoToSignatureRef.current = `${center.lat.toFixed(6)},${center.lng.toFixed(6)}|center`;
@@ -2034,10 +2051,6 @@ export default function TrindadeArcgisMap({
         }
 
         if (mode === "manual" && center && Number.isFinite(center.lat) && Number.isFinite(center.lng)) {
-          try {
-            await sharedView.when?.();
-          } catch {}
-
           setMarker(center.lat, center.lng);
         }
 
@@ -2051,7 +2064,8 @@ export default function TrindadeArcgisMap({
 
         if (!sharedClickHandle) sharedClickHandle = sharedView.on("click", async (event: any) => {
           const view = sharedView;
-          if (!view) return;
+          const clickContainer = view?.container;
+          if (!clickContainer) return;
 
           const currentMode = latestMode;
           const p = event?.mapPoint ?? view.toMap({ x: event?.x, y: event?.y });
@@ -2068,6 +2082,7 @@ export default function TrindadeArcgisMap({
               }),
             )
               .then((hit: any) => {
+                if (sharedView !== view || view.container !== clickContainer) return;
                 const feature =
                   hit?.results?.find((r: any) => r?.graphic?.layer === sharedManualVisualLayer)?.graphic ||
                   null;
@@ -2153,6 +2168,7 @@ export default function TrindadeArcgisMap({
                 );
               })
               .catch((err: any) => {
+                if (sharedView !== view || view.container !== clickContainer) return;
                 console.error("[TrindadeArcgisMap] manual hitTest failed:", err);
                 const centroidMatch = findNearestCentroidForManualPick(
                   centroidRef.current,
@@ -2400,6 +2416,7 @@ export default function TrindadeArcgisMap({
 
     return () => {
       mounted = false;
+      releaseViewport?.();
       detachSharedView(container);
       try {
         if (sharedSelectedGraphic && sharedView?.graphics?.includes?.(sharedSelectedGraphic)) {
@@ -2568,6 +2585,7 @@ export default function TrindadeArcgisMap({
   useEffect(() => {
     if (mode !== "manual") return;
     if (!mapInitialized || !sharedView || !lookupReady || !centroidsReady) return;
+    if (viewport?.current.viewpoint) return;
     if (center && Number.isFinite(center.lat) && Number.isFinite(center.lng)) return;
 
     const hasExplicitManualFocusRequest = Boolean(
@@ -2614,7 +2632,7 @@ export default function TrindadeArcgisMap({
     return () => {
       cancelled = true;
     };
-  }, [mode, lookupReady, centroidsReady, center, focusRequest]);
+  }, [mode, lookupReady, centroidsReady, center, focusRequest, viewport]);
 
   function toggleLayer(key: LayerKey) {
     setLayerVisibility((current) => ({
