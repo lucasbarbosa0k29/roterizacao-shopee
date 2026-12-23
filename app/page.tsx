@@ -1135,6 +1135,18 @@ function makeId(prefix = "grp") {
   return `${prefix}_${Math.random().toString(36).slice(2)}_${Date.now()}`;
 }
 
+const NOTES_SWIPE_THRESHOLD = 60;
+const NOTES_SWIPE_RATIO = 1.5;
+const NOTES_SWIPE_SLOP = 8;
+const NOTES_SWIPE_EDGE_INSET = 24;
+const NOTES_SWIPE_RETURN = "mobile-notes-swipe-return";
+
+function isNotesSwipeControl(target: EventTarget) {
+  return target instanceof Element && !!target.closest(
+    'button, a[href], input, textarea, select, label, summary, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="link"], [tabindex]',
+  );
+}
+
 function HomeInner() {
   const router = useRouter();
   const tutorialPostStartedRef = useRef(false);
@@ -1576,6 +1588,14 @@ if (rows.length > 0 && jobProgress?.status === "DONE") return;
     groupId: null,
   });
   const longPressTimerRef = useRef<any>(null);
+  const notesSwipeRef = useRef<{
+    pointerId: number;
+    card: HTMLDivElement;
+    x: number;
+    y: number;
+    dragOrigin: number | null;
+  } | null>(null);
+  const canSwipeForNotes = !groupMode && notesEditorIdx === null && !ctx.open;
 
   // export review modal
   const [isExportOpen, setIsExportOpen] = useState(false);
@@ -1890,11 +1910,100 @@ useEffect(() => {
     return () => window.removeEventListener("mousedown", onDown);
   }, []);
 
-  function clearLongPressTimer() {
+  const clearLongPressTimer = useCallback(() => {
     if (longPressTimerRef.current) {
       clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
+  }, []);
+
+  const resetNotesSwipe = useCallback(() => {
+    const swipe = notesSwipeRef.current;
+    notesSwipeRef.current = null;
+    if (!swipe || swipe.dragOrigin === null) return;
+
+    const { card } = swipe;
+    const translate = card.style.translate;
+    card.style.removeProperty("translate");
+    if (parseFloat(translate) && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const animation = card.animate([{ translate }, { translate: "0px" }], {
+        duration: 180,
+        easing: "cubic-bezier(0.2, 0.75, 0.25, 1)",
+      });
+      animation.id = NOTES_SWIPE_RETURN;
+    }
+  }, []);
+
+  useEffect(() => {
+    function cancelOnSecondTouch(event: PointerEvent) {
+      if (event.pointerType === "touch" && !event.isPrimary) {
+        clearLongPressTimer();
+        resetNotesSwipe();
+      }
+    }
+    window.addEventListener("pointerdown", cancelOnSecondTouch, true);
+    return () => {
+      window.removeEventListener("pointerdown", cancelOnSecondTouch, true);
+      clearLongPressTimer();
+      resetNotesSwipe();
+    };
+  }, [clearLongPressTimer, resetNotesSwipe]);
+
+  useEffect(() => {
+    if (!canSwipeForNotes) resetNotesSwipe();
+  }, [canSwipeForNotes, resetNotesSwipe]);
+
+  function startNotesSwipe(event: React.PointerEvent<HTMLDivElement>) {
+    if (!canSwipeForNotes || event.pointerType !== "touch" || !event.isPrimary || isNotesSwipeControl(event.target)) return;
+    if (event.clientX < NOTES_SWIPE_EDGE_INSET || event.clientX > window.innerWidth - NOTES_SWIPE_EDGE_INSET) return;
+    notesSwipeRef.current = {
+      pointerId: event.pointerId,
+      card: event.currentTarget,
+      x: event.clientX,
+      y: event.clientY,
+      dragOrigin: null,
+    };
+  }
+
+  function trackNotesSwipe(event: React.PointerEvent<HTMLDivElement>) {
+    const swipe = notesSwipeRef.current;
+    if (swipe?.pointerId !== event.pointerId || swipe.card !== event.currentTarget) return;
+    const deltaX = event.clientX - swipe.x;
+    const horizontal = Math.abs(deltaX);
+    const vertical = Math.abs(event.clientY - swipe.y);
+
+    if (swipe.dragOrigin === null) {
+      if (vertical >= NOTES_SWIPE_SLOP && vertical > horizontal) {
+        resetNotesSwipe();
+        return;
+      }
+      if (horizontal < NOTES_SWIPE_SLOP || horizontal < NOTES_SWIPE_RATIO * vertical) return;
+      clearLongPressTimer();
+      const returning = swipe.card.getAnimations().find((animation) => animation.id === NOTES_SWIPE_RETURN);
+      swipe.dragOrigin = returning ? parseFloat(getComputedStyle(swipe.card).translate) || 0 : 0;
+      returning?.cancel();
+    }
+
+    const overshoot = Math.max(0, horizontal - NOTES_SWIPE_THRESHOLD);
+    const travel = Math.min(horizontal - overshoot * 0.65, 104) * Math.sign(deltaX);
+    swipe.card.style.translate = `${swipe.dragOrigin + travel}px`;
+  }
+
+  function cancelNotesSwipe(event: React.PointerEvent<HTMLDivElement>) {
+    if (notesSwipeRef.current?.pointerId === event.pointerId) resetNotesSwipe();
+  }
+
+  function finishNotesSwipe(event: React.PointerEvent<HTMLDivElement>, baseIdx: number) {
+    const swipe = notesSwipeRef.current;
+    if (swipe?.pointerId !== event.pointerId || swipe.card !== event.currentTarget) return;
+    resetNotesSwipe();
+    if (!canSwipeForNotes || swipe.dragOrigin === null) return;
+
+    const horizontal = Math.abs(event.clientX - swipe.x);
+    const vertical = Math.abs(event.clientY - swipe.y);
+    if (horizontal < NOTES_SWIPE_THRESHOLD || horizontal < NOTES_SWIPE_RATIO * vertical) return;
+    clearLongPressTimer();
+    openNotesEditor(baseIdx);
   }
 
   // fechar dropdown ao clicar fora
@@ -5070,7 +5179,7 @@ useEffect(() => {
                             key={g.id}
                             data-tour="mobile-stop-card"
                             className={
-                              `select-none rounded-[26px] border p-4 shadow-[0_14px_32px_rgba(15,23,42,0.06)] transition-all ${
+                              `select-none rounded-[26px] border p-4 shadow-[0_14px_32px_rgba(15,23,42,0.06)] transition-[color,background-color,border-color,box-shadow] ${
                                 hasReview ? "text-red-700" : ""
                               } ${
                                 hasReview
@@ -5082,17 +5191,24 @@ useEffect(() => {
                                   : "border-slate-200 bg-white/95"
                               }`
                             }
+                            style={canSwipeForNotes ? { touchAction: "pan-y pinch-zoom" } : undefined}
+                            onPointerDown={startNotesSwipe}
+                            onPointerMove={trackNotesSwipe}
+                            onPointerUp={(event) => finishNotesSwipe(event, baseIdx)}
+                            onPointerCancel={cancelNotesSwipe}
+                            onLostPointerCapture={cancelNotesSwipe}
                             onClick={() => {
                               if (!groupMode) return;
                               toggleSelectMany(idxsToToggle);
                             }}
                             onTouchStart={(e) => {
-                              if (groupMode) return;
                               clearLongPressTimer();
+                              if (groupMode || isNotesSwipeControl(e.target)) return;
                               const touch = e.touches[0];
-                              if (!touch) return;
+                              if (!touch || e.touches.length !== 1) return;
 
                               longPressTimerRef.current = setTimeout(() => {
+                                resetNotesSwipe();
                                 setCtx({
                                   open: true,
                                   x: touch.clientX,
